@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KMP Lab</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+body{font-family:'Mona Sans',system-ui,sans-serif;background:radial-gradient(900px 420px at 50% -80px,#1f6feb55,transparent),#0d1117}
+.card{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:20px}
+.field{width:100%;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:9px 12px}
+.field:focus{outline:2px solid #2f81f7}
+</style>
+</head>
+<body class="min-h-screen text-slate-200">
+<main class="max-w-5xl mx-auto px-4 py-12 space-y-6">
+<header class="text-center">
+<h1 class="text-4xl sm:text-5xl font-extrabold text-white">KMP iteratif vs rekursif</h1>
+<p class="mt-3 text-slate-400">Cari satu pattern di dataset serangan siber dan bandingkan waktunya.</p>
+</header>
+<form id="f" class="card space-y-4 shadow-2xl shadow-blue-950">
+<label class="block">File dataset (CSV)<input name="csv" type="file" accept=".csv" required class="field mt-1"></label>
+<label class="block">Metode<select name="method" class="field mt-1"><option value="both">Keduanya (perbandingan)</option><option value="iterative">Iteratif</option><option value="recursive">Rekursif</option></select></label>
+<div class="grid sm:grid-cols-2 gap-4">
+<label>Pattern<input name="pattern" value="SQL Injection" required class="field mt-1"></label>
+<label>Ukuran input n (baris)<input name="sizes" value="1,10,20,50,100,250,500,1000" required class="field mt-1"></label>
+</div>
+<div class="flex flex-wrap gap-2 text-sm">Skenario:
+<button type="button" data-p="SQL Injection" class="px-3 rounded-full border border-slate-700 hover:border-blue-500">Sering muncul</button>
+<button type="button" data-p="phishing" class="px-3 rounded-full border border-slate-700 hover:border-blue-500">Jarang muncul</button>
+<button type="button" data-p="zzzz9999" class="px-3 rounded-full border border-slate-700 hover:border-blue-500">Tidak ada</button>
+</div>
+<button id="go" class="w-full rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 py-2.5 font-semibold">Jalankan pengujian</button>
+<p id="msg" role="status" class="text-sm text-amber-300"></p>
+</form>
+<section id="out" class="hidden space-y-6">
+<p id="info" class="text-slate-400"></p>
+<div class="card overflow-x-auto"><table class="w-full text-right tabular-nums"><thead class="text-slate-400"><tr><th>n</th><th>Karakter</th><th>Match</th><th>Iteratif (µs)</th><th>Rekursif (µs)</th></tr></thead><tbody id="tb"></tbody></table></div>
+<div class="card"><canvas id="chart"></canvas><button id="png" class="mt-3 text-blue-400 underline">Unduh grafik PNG</button></div>
+<pre id="ascii" class="card overflow-x-auto text-sm text-blue-300"></pre>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let chart;
+document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => $('f').pattern.value = b.dataset.p);
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  $('go').disabled = true;
+  $('msg').textContent = 'Sedang menguji…';
+  $('out').classList.add('hidden');
+  try {
+    const r = await fetch('/api/run', { method: 'POST', body: new FormData($('f')) });
+    if (!r.ok) throw new Error(await r.text());
+    show(await r.json());
+    $('msg').textContent = '';
+  } catch (err) { $('msg').textContent = err.message; }
+  $('go').disabled = false;
+};
+function show({ totalRows, results }) {
+  const method = $('f').method.value;
+  const keys = method === 'both' ? ['iterative', 'recursive'] : [method];
+  const time = (x, k) => keys.includes(k) ? x[k].toFixed(2) : '-';
+  $('out').classList.remove('hidden');
+  $('info').textContent = `Pattern “${$('f').pattern.value}”, dataset ${totalRows} baris, rata-rata dari 50 kali pengulangan.`;
+  $('tb').innerHTML = results.map(x => `<tr class="border-t border-slate-800"><td>${x.n}</td><td>${x.chars}</td><td>${x.matches}</td><td>${time(x, 'iterative')}</td><td>${time(x, 'recursive')}</td></tr>`).join('');
+  chart?.destroy();
+  const line = (label, key, c) => ({ label, data: results.map(x => ({ x: x.n, y: x[key] })), borderColor: c, backgroundColor: c });
+  chart = new Chart($('chart'), {
+    type: 'line',
+    data: { datasets: [line('Iteratif', 'iterative', '#2f81f7'), line('Rekursif', 'recursive', '#a371f7')].filter((_, i) => keys.includes(['iterative', 'recursive'][i])) },
+    options: {
+      animation: false,
+      plugins: { legend: { labels: { color: '#e6edf3' } } },
+      scales: {
+        x: { type: 'linear', title: { display: true, text: 'n (baris)', color: '#8b949e' }, ticks: { color: '#8b949e' } },
+        y: { title: { display: true, text: 'waktu (µs)', color: '#8b949e' }, ticks: { color: '#8b949e' } }
+      }
+    }
+  });
+  const max = Math.max(...results.flatMap(x => keys.map(k => x[k]))) || 1;
+  const bar = v => '█'.repeat(Math.max(1, Math.round(v / max * 40)));
+  $('ascii').textContent = results.flatMap(x => keys.map(k => `n=${String(x.n).padEnd(6)} ${k === 'iterative' ? 'I' : 'R'} ${bar(x[k])} ${x[k].toFixed(1)}`)).join('\n');
+}
+$('png').onclick = () => {
+  const c = document.createElement('canvas'), s = $('chart');
+  c.width = s.width; c.height = s.height;
+  const g = c.getContext('2d');
+  g.fillStyle = '#161b22'; g.fillRect(0, 0, c.width, c.height); g.drawImage(s, 0, 0);
+  const a = document.createElement('a');
+  a.href = c.toDataURL(); a.download = 'grafik-kmp.png'; a.click();
+};
+</script>
+</body>
+</html>
