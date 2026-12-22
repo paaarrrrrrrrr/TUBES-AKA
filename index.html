@@ -24,7 +24,7 @@ body{font-family:'Mona Sans',system-ui,sans-serif;background:radial-gradient(900
 <label class="block">Metode<select name="method" class="field mt-1"><option value="both">Keduanya (perbandingan)</option><option value="iterative">Iteratif</option><option value="recursive">Rekursif</option></select></label>
 <div class="grid sm:grid-cols-2 gap-4">
 <label>Pattern<input name="pattern" value="SQL Injection" required class="field mt-1"></label>
-<label>Ukuran input n (baris)<input name="sizes" value="1,10,20,50,100,250,500,1000" required class="field mt-1"></label>
+<label>n maksimum (baris)<input name="maks" type="number" min="1" step="1" value="1000" required class="field mt-1"><span class="text-xs text-slate-400">Diuji otomatis dalam 10 langkah sama besar.</span></label>
 </div>
 <div class="flex flex-wrap gap-2 text-sm">Skenario:
 <button type="button" data-p="SQL Injection" class="px-3 rounded-full border border-slate-700 hover:border-blue-500">Sering muncul</button>
@@ -36,9 +36,8 @@ body{font-family:'Mona Sans',system-ui,sans-serif;background:radial-gradient(900
 </form>
 <section id="out" class="hidden space-y-6">
 <p id="info" class="text-slate-400"></p>
-<div class="card overflow-x-auto"><table class="w-full text-right tabular-nums"><thead class="text-slate-400"><tr><th>n</th><th>Karakter</th><th>Match</th><th>Iteratif (µs)</th><th>Rekursif (µs)</th></tr></thead><tbody id="tb"></tbody></table></div>
+<div class="card overflow-x-auto"><table class="w-full text-right tabular-nums"><thead class="text-slate-400"><tr><th>n</th><th>Karakter</th><th>Match</th><th>Iteratif (µs)</th><th>Rekursif (µs)</th><th>Rekursif ÷ Iteratif</th></tr></thead><tbody id="tb"></tbody></table></div>
 <div class="card"><canvas id="chart"></canvas><button id="png" class="mt-3 text-blue-400 underline">Unduh grafik PNG</button></div>
-<pre id="ascii" class="card overflow-x-auto text-sm text-blue-300"></pre>
 </section>
 </main>
 <script>
@@ -50,23 +49,26 @@ $('f').onsubmit = async e => {
   $('go').disabled = true;
   $('msg').textContent = 'Sedang menguji…';
   $('out').classList.add('hidden');
+  const method = $('f').method.value, pattern = $('f').pattern.value;
   try {
-    const r = await fetch('/api/run', { method: 'POST', body: new FormData($('f')) });
+    const body = new FormData($('f')), maks = Number(body.get('maks'));
+    const sizes = Array.from({ length: 10 }, (_, i) => Math.ceil(maks * (i + 1) / 10));
+    body.set('sizes', [...new Set(sizes)].join(','));
+    const r = await fetch('/api/run', { method: 'POST', body });
     if (!r.ok) throw new Error(await r.text());
-    show(await r.json());
+    show(await r.json(), method, pattern);
     $('msg').textContent = '';
   } catch (err) { $('msg').textContent = err.message; }
   $('go').disabled = false;
 };
-function show({ totalRows, results }) {
-  const method = $('f').method.value;
+function show({ totalRows, skipped, results }, method, pattern) {
   const keys = method === 'both' ? ['iterative', 'recursive'] : [method];
   const time = (x, k) => keys.includes(k) ? x[k].toFixed(2) : '-';
   $('out').classList.remove('hidden');
-  $('info').textContent = `Pattern “${$('f').pattern.value}”, dataset ${totalRows} baris, rata-rata dari 50 kali pengulangan.`;
-  $('tb').innerHTML = results.map(x => `<tr class="border-t border-slate-800"><td>${x.n}</td><td>${x.chars}</td><td>${x.matches}</td><td>${time(x, 'iterative')}</td><td>${time(x, 'recursive')}</td></tr>`).join('');
+  $('info').textContent = `Pattern “${pattern}”, dataset ${totalRows} baris (${skipped} baris rusak dilewati), median dari 15 sampel.`;
+  $('tb').innerHTML = results.map(x => `<tr class="border-t border-slate-800"><td>${x.n}</td><td>${x.chars}</td><td>${x.matches}</td><td>${time(x, 'iterative')}</td><td>${time(x, 'recursive')}</td><td>${keys.length === 2 && x.iterative ? (x.recursive / x.iterative).toFixed(1) + '×' : '-'}</td></tr>`).join('');
   chart?.destroy();
-  const line = (label, key, c) => ({ label, data: results.map(x => ({ x: x.n, y: x[key] })), borderColor: c, backgroundColor: c });
+  const line = (label, key, c) => ({ label, data: results.map(x => ({ x: x.chars, y: x[key] })), borderColor: c, backgroundColor: c });
   chart = new Chart($('chart'), {
     type: 'line',
     data: { datasets: [line('Iteratif', 'iterative', '#2f81f7'), line('Rekursif', 'recursive', '#a371f7')].filter((_, i) => keys.includes(['iterative', 'recursive'][i])) },
@@ -74,14 +76,11 @@ function show({ totalRows, results }) {
       animation: false,
       plugins: { legend: { labels: { color: '#e6edf3' } } },
       scales: {
-        x: { type: 'linear', title: { display: true, text: 'n (baris)', color: '#8b949e' }, ticks: { color: '#8b949e' } },
+        x: { type: 'linear', title: { display: true, text: 'ukuran teks (karakter)', color: '#8b949e' }, ticks: { color: '#8b949e' } },
         y: { title: { display: true, text: 'waktu (µs)', color: '#8b949e' }, ticks: { color: '#8b949e' } }
       }
     }
   });
-  const max = Math.max(...results.flatMap(x => keys.map(k => x[k]))) || 1;
-  const bar = v => '█'.repeat(Math.max(1, Math.round(v / max * 40)));
-  $('ascii').textContent = results.flatMap(x => keys.map(k => `n=${String(x.n).padEnd(6)} ${k === 'iterative' ? 'I' : 'R'} ${bar(x[k])} ${x[k].toFixed(1)}`)).join('\n');
 }
 $('png').onclick = () => {
   const c = document.createElement('canvas'), s = $('chart');

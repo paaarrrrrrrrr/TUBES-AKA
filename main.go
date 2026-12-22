@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,9 +29,13 @@ type Result struct {
 	Recursive float64 `json:"recursive"`
 }
 
-const repeats = 50
+const (
+	samples   = 15
+	minSample = 2 * time.Millisecond
+	maxCell   = 500_000
+)
 
-func load(src io.Reader) ([][][]rune, error) {
+func load(src io.Reader, limit int) (rows [][][]rune, total, skipped int, err error) {
 	br := bufio.NewReader(src)
 	if b, _ := br.Peek(3); string(b) == "\ufeff" {
 		br.Discard(3)
@@ -39,7 +44,7 @@ func load(src io.Reader) ([][][]rune, error) {
 	r.LazyQuotes = true
 	header, err := r.Read()
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	var idx []int
 	for i, h := range header {
@@ -52,24 +57,56 @@ func load(src io.Reader) ([][][]rune, error) {
 			idx = append(idx, i)
 		}
 	}
-	var rows [][][]rune
 	for {
 		rec, err := r.Read()
 		if err == io.EOF {
-			return rows, nil
+			return rows, total, skipped, nil
 		}
 		if _, bad := err.(*csv.ParseError); bad {
+			skipped++
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, 0, err
+		}
+		total++
+		if len(rows) >= limit {
+			continue
 		}
 		var row [][]rune
 		for _, i := range idx {
-			row = append(row, toRunesLower(rec[i], true))
+			row = append(row, lowerRunes(rec[i]))
 		}
 		rows = append(rows, row)
 	}
+}
+
+type searchFunc func(text, pattern []rune, lps []int) int
+
+func sample(rows [][][]rune, pattern []rune, search searchFunc) (micros float64, matches int) {
+	runs := 0
+	start := time.Now()
+	for {
+		matches = 0
+		lps := buildLPS(pattern)
+		for _, row := range rows {
+			for _, t := range row {
+				matches += search(t, pattern, lps)
+			}
+		}
+		runs++
+		if elapsed := time.Since(start); elapsed >= minSample {
+			return float64(elapsed.Nanoseconds()) / 1000 / float64(runs), matches
+		}
+	}
+}
+
+func median(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	slices.Sort(v)
+	return v[len(v)/2]
 }
 
 func measure(rows [][][]rune, pattern []rune, method string) Result {
@@ -79,28 +116,30 @@ func measure(rows [][][]rune, pattern []rune, method string) Result {
 			res.Chars += len(t)
 		}
 	}
-	timed := func(search func(t []rune, lps []int) int) float64 {
-		count := 0
-		start := time.Now()
-		for k := 0; k < repeats; k++ {
-			count = 0
-			lps := buildLPS(pattern)
-			for _, row := range rows {
-				for _, t := range row {
-					count += search(t, lps)
-				}
-			}
-		}
-		elapsed := time.Since(start)
-		res.Matches = count
-		return float64(elapsed.Nanoseconds()) / 1000 / repeats
-	}
+	var searches []searchFunc
+	var order []int
 	if method != "recursive" {
-		res.Iterative = timed(func(t []rune, lps []int) int { return len(kmpSearch(t, pattern, lps)) })
+		searches, order = append(searches, kmpIterative), append(order, 0)
 	}
 	if method != "iterative" {
-		res.Recursive = timed(func(t []rune, lps []int) int { return kmpRecursive(t, pattern, lps, 0, 0, 0) })
+		searches, order = append(searches, kmpRecursive), append(order, 1)
 	}
+	times := make([][]float64, 2)
+	runtime.GC()
+	for _, search := range searches {
+		sample(rows, pattern, search)
+	}
+	for s := range samples {
+		for k := range searches {
+			if s%2 == 1 {
+				k = len(searches) - 1 - k
+			}
+			micros, matches := sample(rows, pattern, searches[k])
+			times[order[k]] = append(times[order[k]], micros)
+			res.Matches = matches
+		}
+	}
+	res.Iterative, res.Recursive = median(times[0]), median(times[1])
 	return res
 }
 
@@ -113,7 +152,7 @@ func run(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer file.Close()
-	pattern := toRunesLower(req.FormValue("pattern"), true)
+	pattern := lowerRunes(req.FormValue("pattern"))
 	if len(pattern) == 0 {
 		fail("Pattern tidak boleh kosong.")
 		return
@@ -132,22 +171,35 @@ func run(w http.ResponseWriter, req *http.Request) {
 		}
 		sizes = append(sizes, n)
 	}
-	rows, err := load(file)
+	if len(sizes) == 0 {
+		fail("Isi minimal satu ukuran input, misalnya 100.")
+		return
+	}
+	slices.Sort(sizes)
+	rows, total, skipped, err := load(file, sizes[len(sizes)-1])
 	if err != nil || len(rows) == 0 {
 		fail("CSV tidak bisa dibaca atau kosong.")
 		return
 	}
-	slices.Sort(sizes)
 	for i := range sizes {
 		sizes[i] = min(sizes[i], len(rows))
 	}
-	measure(rows[:sizes[0]], pattern, method)
+	if method != "iterative" {
+		for _, row := range rows {
+			for _, t := range row {
+				if len(t) > maxCell {
+					fail("Ada sel yang terlalu panjang untuk versi rekursif. Pilih metode iteratif.")
+					return
+				}
+			}
+		}
+	}
 	results := []Result{}
 	for _, n := range slices.Compact(sizes) {
 		results = append(results, measure(rows[:n], pattern, method))
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"totalRows": len(rows), "results": results})
+	json.NewEncoder(w).Encode(map[string]any{"totalRows": total, "skipped": skipped, "results": results})
 }
 
 func main() {

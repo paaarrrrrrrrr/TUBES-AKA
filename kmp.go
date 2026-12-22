@@ -3,12 +3,9 @@ package main
 import "strings"
 
 func buildLPS(pattern []rune) []int {
-	m := len(pattern)
-	lps := make([]int, m)
-	length := 0
-	i := 1
-
-	for i < m {
+	lps := make([]int, len(pattern))
+	length, i := 0, 1
+	for i < len(pattern) {
 		if pattern[i] == pattern[length] {
 			length++
 			lps[i] = length
@@ -16,28 +13,20 @@ func buildLPS(pattern []rune) []int {
 		} else if length != 0 {
 			length = lps[length-1]
 		} else {
-			lps[i] = 0
 			i++
 		}
 	}
 	return lps
 }
 
-func kmpSearch(text, pattern []rune, lps []int) []int {
-	n, m := len(text), len(pattern)
-	if m == 0 || n < m {
-		return nil
-	}
-
-	var positions []int
-	i, j := 0, 0
-
-	for i < n {
+func kmpIterative(text, pattern []rune, lps []int) int {
+	i, j, count := 0, 0, 0
+	for i < len(text) {
 		if text[i] == pattern[j] {
 			i++
 			j++
-			if j == m {
-				positions = append(positions, i-j)
+			if j == len(pattern) {
+				count++
 				j = lps[j-1]
 			}
 		} else if j != 0 {
@@ -46,17 +35,14 @@ func kmpSearch(text, pattern []rune, lps []int) []int {
 			i++
 		}
 	}
-	return positions
+	return count
 }
 
-func toRunesLower(s string, lower bool) []rune {
-	if lower {
-		s = strings.ToLower(s)
-	}
-	return []rune(s)
+func kmpRecursive(text, pattern []rune, lps []int) int {
+	return kmpStep(text, pattern, lps, 0, 0, 0)
 }
 
-func kmpRecursive(text, pattern []rune, lps []int, i, j, count int) int {
+func kmpStep(text, pattern []rune, lps []int, i, j, count int) int {
 	if i >= len(text) {
 		return count
 	}
@@ -72,12 +58,17 @@ func kmpRecursive(text, pattern []rune, lps []int, i, j, count int) int {
 	} else {
 		i++
 	}
-	return kmpRecursive(text, pattern, lps, i, j, count)
+	return kmpStep(text, pattern, lps, i, j, count)
 }
+
+func lowerRunes(s string) []rune {
+	return []rune(strings.ToLower(s))
+}
+
 func splitList(s string) []string {
 	var out []string
 	for _, item := range strings.Split(s, ",") {
-		if item = strings.Trim(item, " \t"); item != "" {
+		if item = strings.TrimSpace(item); item != "" {
 			out = append(out, item)
 		}
 	}
